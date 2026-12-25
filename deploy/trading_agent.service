@@ -1,0 +1,21 @@
+[Unit]
+Description=OANDA trading agent: one decision cycle
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=trading_agent
+Group=trading_agent
+WorkingDirectory=/var/lib/trading_agent
+EnvironmentFile=/etc/trading_agent/env
+ExecStart=/usr/local/bin/trading_agent agent
+TimeoutStartSec=360
+
+# The agent needs the network and its own data folder, nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/trading_agent

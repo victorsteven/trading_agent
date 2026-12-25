@@ -1,0 +1,20 @@
+[Unit]
+Description=OANDA trading agent: email the daily summary
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=trading_agent
+Group=trading_agent
+WorkingDirectory=/var/lib/trading_agent
+EnvironmentFile=/etc/trading_agent/env
+ExecStart=/usr/local/bin/trading_agent report
+TimeoutStartSec=120
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/trading_agent

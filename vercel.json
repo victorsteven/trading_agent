@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "go",
+  "crons": [
+    {
+      "path": "/api/agent",
+      "schedule": "0 12 * * 1-5"
+    }
+  ]
+}

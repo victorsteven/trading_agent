@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily email summary of the OANDA trading agent
+
+[Timer]
+# Monday to Friday at 21:00 UTC, after the last agent run of the day (18:05).
+OnCalendar=Mon..Fri *-*-* 21:00:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+.env
+.bot-state.json
+/trading_agent
+/bin/
+.idea/
+.DS_Store
+bot.log
+bot.pid
+*.db
+*.db-journal
