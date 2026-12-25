@@ -106,7 +106,7 @@ With `MEMORY_DB` set to a file path, the agent has a long-term memory in a SQLit
 
 Without `MEMORY_DB`, the open and recently closed trades at OANDA are the agent's only state.
 
-The database is one file. To read it yourself: `sqlite3 agent-memory.db "select time, summary from runs order by id desc limit 10"`. The memory needs a disk that persists, so it works on your machine or a server, and not on Vercel.
+The database is one file. To read it yourself: `sqlite3 agent-memory.db "select time, summary from runs order by id desc limit 10"`. The memory needs a disk that persists.
 
 Do not run the agent and the rule-based `run` command on the same account. Each treats every open trade as its own.
 
@@ -135,39 +135,6 @@ go run ./cmd/trading_agent agent                 # the agent trades
 ```
 
 Each run costs model tokens at each provider; the report shows how many.
-
-### Deploy to Vercel
-
-`cmd/server` is a small web server. Vercel Cron calls `GET /api/agent` on the schedule in `vercel.json`, and each call runs one cycle. The default schedule is 12:00 UTC, Monday to Friday.
-
-1. Install the tool and sign in: `npm i -g vercel`, then `vercel login`.
-2. Create the project: `vercel link`.
-3. Add the secrets to the Production environment. Each command asks for the value:
-
-   ```bash
-   vercel env add OANDA_API_TOKEN production
-   vercel env add ANTHROPIC_API_KEY production
-   vercel env add CRON_SECRET production      # a random string of 16 or more letters and digits
-   ```
-
-   Add `OANDA_ACCOUNT_ID` the same way if the token has more than one account. Other settings (`INSTRUMENTS`, `RISK_PER_TRADE`, ...) are optional and use the defaults from `.env.example`.
-4. Deploy: `vercel --prod`.
-5. Test without trading:
-
-   ```bash
-   curl -H "Authorization: Bearer <CRON_SECRET>" "https://<project>.vercel.app/api/agent?dry_run=1"
-   ```
-
-The reply and the Vercel logs hold the report of each run: the summary, every trading action and its result.
-
-Vercel limits:
-
-- **Hobby plan:** a cron job runs at most once a day, at some minute inside the scheduled hour. A schedule that runs more often fails the deployment.
-- **Pro plan:** any schedule. For example `0 */4 * * 1-5` runs every 4 hours.
-- A run must finish inside the function time limit (300 seconds on Hobby). The server stops a run after 270 seconds.
-- The `.env` file is not uploaded. The cloud reads only the variables from step 3.
-
-To stop the agent, open the project in Vercel, go to Observability, Schedules, Cron Jobs, and click Disable Cron Jobs. Open trades keep their stop-loss at OANDA.
 
 ### Daily email
 
@@ -218,7 +185,6 @@ The code is organised by domain. Business logic lives in `internal/`, each exter
 
 ```
 cmd/trading_agent                 command line
-cmd/server                    cloud entry point of the AI agents (Vercel)
 cmd/bootstrap                 reads the settings and wires adapters into services
 
 clients/oanda                 adapter: OANDA v20 REST API (the broker)

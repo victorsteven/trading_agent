@@ -1,7 +1,0 @@
-.env
-.bot-state.json
-bot.log
-bot.pid
-bin/
-.idea/
-*.db
