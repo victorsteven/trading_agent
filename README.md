@@ -104,7 +104,9 @@ With `MEMORY_DB` set to a file path, the agent has a long-term memory in a SQLit
 - **Run history.** Every run is recorded: the report, each trading action with the reason the agent gave, the result, and the account value. The agent sees its last 5 runs at the start of each run and can search the older ones.
 - **Notes.** The agent can save, read and delete its own notes, for example a plan it is waiting on or a lesson from a closed trade. It sees all its notes at the start of each run. There are at most 40 notes of 800 characters.
 
-Without `MEMORY_DB`, the open and recently closed trades at OANDA are the agent's only state.
+Without `MEMORY_DB` or `DATABASE_URL`, the open and recently closed trades at OANDA are the agent's only state.
+
+The memory can live in PostgreSQL instead of a file: set `DATABASE_URL`, and `MEMORY_DB` is no longer used. The tables are created on first use. To move an existing SQLite memory over, set both settings and run `trading_agent import-memory` once; it copies every run and note into the empty PostgreSQL database and keeps their numbers.
 
 The database is one file. To read it yourself: `sqlite3 agent-memory.db "select time, summary from runs order by id desc limit 10"`. The memory needs a disk that persists.
 

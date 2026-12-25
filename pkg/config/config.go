@@ -56,7 +56,8 @@ type Config struct {
 	OpenAIKey         string
 	AgentMaxNewTrades int    // most trades the agent may open in one run
 	AgentAllowLive    bool   // the agent refuses a live account unless this is set
-	MemoryDB          string // path of the agent's memory database, empty for no memory
+	MemoryDB          string // path of the agents' SQLite memory database, empty for none
+	DatabaseURL       string // PostgreSQL URL of the agents' memory; when set it is used instead of MemoryDB
 
 	// Daily email report.
 	SMTPHost     string
@@ -123,6 +124,7 @@ func Load() (Config, error) {
 		AgentMaxNewTrades: integer("AGENT_MAX_NEW_TRADES", 2),
 		AgentAllowLive:    str("AGENT_ALLOW_LIVE", "false") == "true",
 		MemoryDB:          str("MEMORY_DB", ""),
+		DatabaseURL:       str("DATABASE_URL", ""),
 		SMTPHost:          str("SMTP_HOST", ""),
 		SMTPPort:          integer("SMTP_PORT", 587),
 		SMTPUser:          str("SMTP_USER", ""),

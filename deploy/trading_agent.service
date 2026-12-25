@@ -1,6 +1,7 @@
 [Unit]
 Description=OANDA trading agent: one decision cycle
-After=network-online.target
+# postgresql.service is ignored on a server without PostgreSQL.
+After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]

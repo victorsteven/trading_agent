@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
@@ -54,13 +55,60 @@ func Connect(ctx context.Context) (Deps, error) {
 	return deps, nil
 }
 
-// Memory opens the agents' memory database. It returns nil when no database
-// is configured.
-func (d Deps) Memory() (*agentrepositories.MemoryRepository, error) {
-	if d.Config.MemoryDB == "" {
-		return nil, nil
+// Memory is the agents' memory as the entry points use it: both the agent
+// and the report read it, and it is closed at the end.
+type Memory interface {
+	agentservices.MemoryRepository
+	reportservices.MemoryRepository
+	Close() error
+}
+
+// Memory opens the agents' memory: the PostgreSQL database at DATABASE_URL
+// when that is set, otherwise the SQLite file at MEMORY_DB. It returns nil
+// when neither is configured.
+func (d Deps) Memory(ctx context.Context) (Memory, error) {
+	switch {
+	case d.Config.DatabaseURL != "":
+		return agentrepositories.NewPostgresMemoryRepository(ctx, d.Config.DatabaseURL)
+	case d.Config.MemoryDB != "":
+		return agentrepositories.NewMemoryRepository(d.Config.MemoryDB)
 	}
-	return agentrepositories.NewMemoryRepository(d.Config.MemoryDB)
+	return nil, nil
+}
+
+// ImportMemory copies the runs and notes of the SQLite file at MEMORY_DB into
+// the PostgreSQL database at DATABASE_URL, which must be empty. It returns
+// how many runs and notes it copied.
+func (d Deps) ImportMemory(ctx context.Context) (runs, notes int, err error) {
+	if d.Config.DatabaseURL == "" || d.Config.MemoryDB == "" {
+		return 0, 0, errors.New("set both MEMORY_DB (the SQLite file to copy from) and DATABASE_URL (the PostgreSQL database to copy to)")
+	}
+	source, err := agentrepositories.NewMemoryRepository(d.Config.MemoryDB)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer source.Close()
+	target, err := agentrepositories.NewPostgresMemoryRepository(ctx, d.Config.DatabaseURL)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer target.Close()
+	empty, err := target.Empty(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !empty {
+		return 0, 0, errors.New("the PostgreSQL database already holds runs or notes; nothing was copied")
+	}
+	allRuns, err := source.RunsBetween(ctx, time.Time{}, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		return 0, 0, err
+	}
+	allNotes, err := source.AllNotes(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(allRuns), len(allNotes), target.Import(ctx, allRuns, allNotes)
 }
 
 // model returns the adapter of one named agent.
@@ -81,7 +129,7 @@ func (d Deps) model(name string) (agentservices.Model, error) {
 
 // Agents builds the agents named in the AGENTS setting: one service per
 // model adapter, all on the same account. memory may be nil.
-func (d Deps) Agents(memory *agentrepositories.MemoryRepository, dryRun bool, log *slog.Logger) ([]*agentservices.AgentService, error) {
+func (d Deps) Agents(memory Memory, dryRun bool, log *slog.Logger) ([]*agentservices.AgentService, error) {
 	out := make([]*agentservices.AgentService, 0, len(d.Config.Agents))
 	for _, name := range d.Config.Agents {
 		model, err := d.model(name)
@@ -91,7 +139,6 @@ func (d Deps) Agents(memory *agentrepositories.MemoryRepository, dryRun bool, lo
 		deps := agentservices.AgentServiceDeps{
 			Config: d.Config, Broker: d.Broker, Model: model, AccountID: d.AccountID, DryRun: dryRun, Logger: log,
 		}
-		// A nil pointer inside the interface would not compare equal to nil.
 		if memory != nil {
 			deps.Memory = memory
 		}
@@ -102,7 +149,7 @@ func (d Deps) Agents(memory *agentrepositories.MemoryRepository, dryRun bool, lo
 
 // DailyReport builds the service that emails the daily summary. memory may be
 // nil.
-func (d Deps) DailyReport(memory *agentrepositories.MemoryRepository) *reportservices.DailyReportService {
+func (d Deps) DailyReport(memory Memory) *reportservices.DailyReportService {
 	deps := reportservices.DailyReportServiceDeps{
 		Broker: d.Broker, AccountID: d.AccountID, Env: d.Config.Env,
 		Mailer: email.NewClient(email.ClientConfig{

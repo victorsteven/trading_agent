@@ -34,6 +34,7 @@ Commands:
   run        Trade automatically by the fixed rules of STRATEGY
   agent      Run one decision cycle of the AI agents (see AGENTS)
   report     Email the daily summary of the agent's work
+  import-memory  Copy the SQLite memory (MEMORY_DB) into PostgreSQL (DATABASE_URL), once
 
 Settings come from the environment or a .env file. See .env.example.
 Run "trading_agent <command> -h" for the flags of a command.`
@@ -60,6 +61,8 @@ func main() {
 		err = agentCmd(ctx, os.Args[2:])
 	case "report":
 		err = reportCmd(ctx, os.Args[2:])
+	case "import-memory":
+		err = importMemoryCmd(ctx)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -109,7 +112,7 @@ func agentCmd(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	memory, err := deps.Memory()
+	memory, err := deps.Memory(ctx)
 	if err != nil {
 		return err
 	}
@@ -124,6 +127,21 @@ func agentCmd(ctx context.Context, args []string) error {
 	out, _ := json.MarshalIndent(reports, "", "  ")
 	fmt.Println(string(out))
 	return err
+}
+
+// importMemoryCmd moves an existing SQLite memory into an empty PostgreSQL
+// database.
+func importMemoryCmd(ctx context.Context) error {
+	deps, err := bootstrap.Connect(ctx)
+	if err != nil {
+		return err
+	}
+	runs, notes, err := deps.ImportMemory(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("copied %d runs and %d notes into PostgreSQL\n", runs, notes)
+	return nil
 }
 
 // reportCmd builds the daily summary and emails it.
@@ -143,7 +161,7 @@ func reportCmd(ctx context.Context, args []string) error {
 			return fmt.Errorf("-date: %w", err)
 		}
 	}
-	memory, err := deps.Memory()
+	memory, err := deps.Memory(ctx)
 	if err != nil {
 		return err
 	}
