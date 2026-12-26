@@ -147,7 +147,7 @@ func newTestBot(t *testing.T, fake *fakeOANDA, dryRun bool) *TradingService {
 	})
 	// The clock reads one minute after the last bar closed.
 	b.now = func() time.Time { return fake.ltf[len(fake.ltf)-1].Time.Add(time.Hour + time.Minute) }
-	if err := b.setup(context.Background()); err != nil {
+	if err := b.Setup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	return b

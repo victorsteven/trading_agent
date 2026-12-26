@@ -106,7 +106,37 @@ With `MEMORY_DB` set to a file path, the agent has a long-term memory in a SQLit
 
 Without `MEMORY_DB` or `DATABASE_URL`, the open and recently closed trades at OANDA are the agent's only state.
 
-The memory can live in PostgreSQL instead of a file: set `DATABASE_URL`, and `MEMORY_DB` is no longer used. The tables are created on first use. To move an existing SQLite memory over, set both settings and run `trading_agent import-memory` once; it copies every run and note into the empty PostgreSQL database and keeps their numbers.
+The memory can live in PostgreSQL instead of a file: set `DATABASE_URL`, and `MEMORY_DB` is no longer used. Create the tables with `trading_agent --migration` before the first run. To move an existing SQLite memory over, set both settings and run `trading_agent import-memory` once; it copies every run and note into the empty PostgreSQL database and keeps their numbers.
+
+#### Database migrations
+
+The PostgreSQL schema is changed only by the SQL files in `migrations/`, applied with [goose](https://github.com/pressly/goose). The files are built into the program, and goose records the ones it has applied in the table `goose_db_version`.
+
+```bash
+trading_agent --migration                      # apply every migration that is not applied yet
+trading_agent --rollback-migration             # roll back the latest migration
+trading_agent --rollback-migration <version>   # roll back every migration newer than <version>
+
+make migrate-create name=add_x_to_runs         # new file in migrations/ (needs the goose command)
+make migrate-status                            # which migrations are applied
+```
+
+A file has a `-- +goose Up` part and a `-- +goose Down` part. A rollback runs the Down part on the real data, so write it to succeed on a table that has rows, and say so in a comment when it deletes data. `deploy/deploy.sh` runs `--migration` on the server after it installs the program.
+
+The SQLite memory does not use migrations; it creates its own tables.
+
+#### The trades table
+
+With PostgreSQL, the table `trades` holds a copy of the account's trades, one row per trade: agent, instrument, side, units, entry price, the current and the first stop-loss, take-profit, status and, once closed, exit price and result. At the end of every run the agent reads the open trades and the latest 50 closed trades from OANDA and updates the table, so a stop-loss hit between two runs shows up after the next run.
+
+OANDA stays the source of truth. The agent never reads this table; it is there for you to query:
+
+```sql
+select opened_at, agent, instrument, side, entry_price, initial_stop_loss, stop_loss, take_profit, status, exit_price, realized_pl
+from trades order by opened_at desc;
+```
+
+The SQLite memory has no trades table.
 
 The database is one file. To read it yourself: `sqlite3 agent-memory.db "select time, summary from runs order by id desc limit 10"`. The memory needs a disk that persists.
 
@@ -179,7 +209,7 @@ journalctl -u trading_agent.service -n 50      # read the last reports
 systemctl list-timers trading_agent.timer      # next run time
 ```
 
-`deploy.sh` does not change the settings file, the memory or whether the schedule is on.
+`deploy.sh` does not change the settings file, the rows of the memory or whether the schedule is on. When `DATABASE_URL` is set on the server, it applies the database migrations that are not applied yet.
 
 ## Layout
 
@@ -196,7 +226,7 @@ clients/email                 adapter: SMTP email
 
 internal/entities             domain types: candles, account, trades, agent runs and notes
 internal/agent/services       the agent: prompts, trading tools, shared limits, RunAll
-internal/agent/repositories   the agents' memory database (SQLite)
+internal/agent/repositories   the agents' memory database (SQLite or PostgreSQL)
 internal/report/services      the daily summary
 internal/trading/services     rule-based live trading loop
 internal/trading/strategies   strategy interface and the strategies
@@ -204,6 +234,10 @@ internal/trading/risk         position sizing and the daily loss limit
 internal/trading/backtest     history replay
 
 pkg/config                    settings from the environment and .env
+pkg/migrations                runs the database migrations with goose
+
+migrations                    SQL files that create and change the PostgreSQL schema
+test/bdd                      behaviour scenarios (feature files) and the simulated market they run on
 pkg/indicator                 EMA, ATR, RSI and other indicators
 ```
 
@@ -224,3 +258,27 @@ go test ./...
 ```
 
 The tests run against fake OANDA, Claude and OpenAI servers. They do not need a token or an API key.
+
+### Behaviour scenarios
+
+The feature files in `test/bdd/features/` describe in plain English when the program enters and exits a trade, and which limits apply. `go test ./...` runs them with the other tests.
+
+```bash
+make test-bdd                                  # run the scenarios and print them
+BDD_TAGS=@postgres go test ./test/bdd/ -v      # only the scenarios with a tag
+```
+
+| Feature file | What it describes |
+|--------------|-------------------|
+| `trend_strategy`, `mean_reversion_strategy`, `breakout_strategy` | when each strategy of the rule-based bot enters, and the three ways a trade ends: stop-loss, take-profit, exit signal |
+| `bot_risk_limits`, `daily_loss_limit` | position size, and the signals the bot skips |
+| `agent_entries`, `agent_exits` | what the system allows an AI agent to do, and what it rejects |
+| `agent_memory` | what an agent is shown at the start of its next run |
+| `trades_table` | the copy of the trades in PostgreSQL; skipped unless `TEST_DATABASE_URL` is set |
+
+The scenarios run the real strategies, the real bot and the real agent service, with [godog](https://github.com/cucumber/godog). Two things are simulated:
+
+- **The broker.** `test/bdd/market_test.go` is a market with hourly bars and its own clock. It fills orders at the bid or the ask and closes a trade when a bar reaches its stop-loss or take-profit. A sentence such as "the price falls to 1.1850 over 40 hours" adds 40 bars, and the bot checks the market after each one.
+- **The AI model.** A scripted model makes the tool calls the scenario names. The scenarios test what the system does with a decision, not whether a real model decides well.
+
+To add a scenario, write it in a feature file. A sentence that no step in `test/bdd/steps_test.go` matches fails the run and prints the code for the missing step.

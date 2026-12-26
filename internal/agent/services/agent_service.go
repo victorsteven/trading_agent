@@ -41,6 +41,7 @@ type AgentService struct {
 	log     *slog.Logger
 	now     func() time.Time
 	memory  MemoryRepository // long-term memory, nil when the agent runs without one
+	trades  TradeRepository  // copy of the account's trades, nil for none
 
 	// trading serializes the tools that check a limit and then act on it, so
 	// that agents running together cannot both pass the same check. RunAll
@@ -62,19 +63,24 @@ type AgentServiceDeps struct {
 	Broker    Broker
 	Model     Model            // the adapter of the model that decides
 	Memory    MemoryRepository // optional: nil runs the agent without a memory
+	Trades    TradeRepository  // optional: nil keeps no copy of the trades
 	AccountID string
 	// DryRun lets the agent read everything, while its trading tools only
 	// report what they would do.
 	DryRun bool
 	Logger *slog.Logger
+	Now    func() time.Time // optional: the clock, time.Now when nil
 }
 
 // NewAgentService returns an agent.
 func NewAgentService(deps AgentServiceDeps) *AgentService {
 	name := deps.Model.Provider()
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
 	return &AgentService{
 		cfg: deps.Config, broker: deps.Broker, model: deps.Model, name: name, account: deps.AccountID,
-		dryRun: deps.DryRun, memory: deps.Memory, log: deps.Logger.With("agent", name), now: time.Now,
+		dryRun: deps.DryRun, memory: deps.Memory, trades: deps.Trades, log: deps.Logger.With("agent", name), now: deps.Now,
 		trading: &sync.Mutex{},
 	}
 }
@@ -170,6 +176,7 @@ func (a *AgentService) Run(ctx context.Context) (*entities.AgentReport, error) {
 		a.report.Summary = "The model stopped without a report (" + out.StopReason + "). No further action was taken."
 	}
 	a.remember(ctx)
+	a.recordTrades(ctx)
 	return a.report, err
 }
 
@@ -205,6 +212,36 @@ func (a *AgentService) remember(ctx context.Context) {
 	})
 	if err != nil {
 		a.log.Error("could not record the run in memory", "err", err)
+	}
+}
+
+// recordedClosedTrades is how many closed trades each run copies. It must
+// cover the trades that closed since the run before.
+const recordedClosedTrades = 50
+
+// recordTrades copies the account's trades, as the broker has them at the
+// end of the run, into the trade repository. That covers what this run did
+// and what the broker did since the last run, such as a stop-loss hit. A
+// failure is logged and does not fail the run.
+func (a *AgentService) recordTrades(ctx context.Context) {
+	if a.trades == nil {
+		return
+	}
+	// The run's context may be past its deadline; the copy still matters.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	open, err := a.broker.OpenTrades(ctx, a.account)
+	if err != nil {
+		a.log.Error("could not read the open trades to record them", "err", err)
+		return
+	}
+	closed, err := a.broker.ClosedTrades(ctx, a.account, recordedClosedTrades)
+	if err != nil {
+		a.log.Error("could not read the closed trades to record them", "err", err)
+		return
+	}
+	if err := a.trades.SaveTrades(ctx, a.account, append(closed, open...)); err != nil {
+		a.log.Error("could not record the trades", "err", err)
 	}
 }
 

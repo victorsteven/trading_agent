@@ -3,6 +3,7 @@ package agentservices
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"trading_agent/clients/claude"
 	"trading_agent/clients/oanda"
 	agentrepositories "trading_agent/internal/agent/repositories"
+	"trading_agent/internal/entities"
 	"trading_agent/pkg/config"
 )
 
@@ -484,5 +486,53 @@ func TestWithoutMemoryTheToolsAreNotOffered(t *testing.T) {
 	}
 	if strings.Contains(claude.requests[0], "save_note") || !strings.Contains(claude.requests[0], "You have no memory between runs") {
 		t.Errorf("a run without memory must not mention the memory tools")
+	}
+}
+
+// fakeTrades keeps what the agent recorded.
+type fakeTrades struct {
+	account string
+	saved   [][]entities.Trade
+	err     error
+}
+
+func (f *fakeTrades) SaveTrades(_ context.Context, accountID string, trades []entities.Trade) error {
+	f.account = accountID
+	f.saved = append(f.saved, trades)
+	return f.err
+}
+
+func TestAgentRecordsTheTradesOfTheAccountAfterARun(t *testing.T) {
+	broker := newBroker()
+	broker.track = true
+	broker.closed = []map[string]any{{
+		"id": "70", "instrument": "EUR_USD", "initialUnits": "-500", "price": "1.18000", "state": "CLOSED",
+		"averageClosePrice": "1.17500", "realizedPL": "2.5", "openTime": "2026-03-03T10:00:00Z", "closeTime": "2026-03-03T15:00:00Z",
+	}}
+	a, _ := setup(t, broker, false, toolUse("open_trade", goodOrder), finalText("Opened one trade.", "end_turn"))
+	trades := &fakeTrades{}
+	a.trades = trades
+	if _, err := a.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(trades.saved) != 1 || trades.account != "001" {
+		t.Fatalf("trades were saved %d times for account %q; want once for 001", len(trades.saved), trades.account)
+	}
+	byID := map[string]entities.Trade{}
+	for _, tr := range trades.saved[0] {
+		byID[tr.ID] = tr
+	}
+	if tr, ok := byID["77"]; !ok || tr.Units != 40000 || tr.Tag != "claude" || !tr.CloseTime.IsZero() {
+		t.Errorf("the trade opened in this run was not recorded as open: %+v", byID)
+	}
+	if tr, ok := byID["70"]; !ok || tr.CloseTime.IsZero() || tr.RealizedPL != 2.5 {
+		t.Errorf("the closed trade was not recorded: %+v", byID)
+	}
+
+	// A failure to record does not fail the run.
+	b, _ := setup(t, newBroker(), false, finalText("Did nothing.", "end_turn"))
+	b.trades = &fakeTrades{err: errors.New("database is down")}
+	if report, err := b.Run(context.Background()); err != nil || report.Summary != "Did nothing." {
+		t.Errorf("report = %+v, err = %v; want the run to succeed", report, err)
 	}
 }

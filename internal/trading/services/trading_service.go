@@ -45,22 +45,26 @@ type TradingServiceDeps struct {
 	AccountID string
 	DryRun    bool // log orders and do not send them
 	Logger    *slog.Logger
+	Now       func() time.Time // optional: the clock, time.Now when nil
 }
 
 // NewTradingService returns the service.
 func NewTradingService(deps TradingServiceDeps) *TradingService {
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
 	return &TradingService{
 		cfg: deps.Config, broker: deps.Broker, strat: deps.Strategy, account: deps.AccountID,
 		dryRun: deps.DryRun, log: deps.Logger,
 		guard: &risk.DailyGuard{Limit: deps.Config.DailyLossLimit, Path: deps.Config.StateFile},
-		now:   time.Now,
+		now:   deps.Now,
 		done:  map[string]time.Time{},
 	}
 }
 
 // Run trades until ctx is cancelled.
 func (b *TradingService) Run(ctx context.Context) error {
-	if err := b.setup(ctx); err != nil {
+	if err := b.Setup(ctx); err != nil {
 		return err
 	}
 	ticker := time.NewTicker(b.cfg.PollInterval)
@@ -76,7 +80,9 @@ func (b *TradingService) Run(ctx context.Context) error {
 	}
 }
 
-func (b *TradingService) setup(ctx context.Context) error {
+// Setup reads the account and the instruments. Run calls it; call it once
+// before Tick when driving the service bar by bar.
+func (b *TradingService) Setup(ctx context.Context) error {
 	var err error
 	if b.ltfDur, err = entities.Duration(b.cfg.Granularity); err != nil {
 		return err

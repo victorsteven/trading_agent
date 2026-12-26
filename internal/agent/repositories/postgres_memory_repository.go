@@ -14,37 +14,13 @@ import (
 	"trading_agent/internal/entities"
 )
 
-const postgresSchema = `
-CREATE TABLE IF NOT EXISTS runs (
-	id            BIGSERIAL PRIMARY KEY,
-	agent         TEXT NOT NULL,
-	time          TIMESTAMPTZ NOT NULL,
-	model         TEXT NOT NULL,
-	dry_run       BOOLEAN NOT NULL,
-	nav           DOUBLE PRECISION NOT NULL,
-	summary       TEXT NOT NULL,
-	stop_reason   TEXT NOT NULL,
-	actions       JSONB NOT NULL,
-	input_tokens  BIGINT NOT NULL,
-	output_tokens BIGINT NOT NULL,
-	created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS notes (
-	id         BIGSERIAL PRIMARY KEY,
-	agent      TEXT NOT NULL,
-	time       TIMESTAMPTZ NOT NULL,
-	topic      TEXT NOT NULL,
-	text       TEXT NOT NULL,
-	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);`
-
 // PostgresMemoryRepository keeps the agents' memory in a PostgreSQL database.
 // It behaves like MemoryRepository, which keeps it in a SQLite file.
 type PostgresMemoryRepository struct{ db *sql.DB }
 
 // NewPostgresMemoryRepository connects to the database at the given URL, for
-// example postgres://user:password@host:5432/name, and creates the tables if
-// they are missing.
+// example postgres://user:password@host:5432/name. The tables must exist
+// already: "trading_agent --migration" creates them.
 func NewPostgresMemoryRepository(ctx context.Context, url string) (*PostgresMemoryRepository, error) {
 	db, err := sql.Open("pgx", url)
 	if err != nil {
@@ -54,9 +30,16 @@ func NewPostgresMemoryRepository(ctx context.Context, url string) (*PostgresMemo
 	db.SetMaxOpenConns(4)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, postgresSchema); err != nil {
+	// Find a missing schema now, not when a run is saved after it traded.
+	var migrated bool
+	err = db.QueryRowContext(ctx, `SELECT to_regclass('runs') IS NOT NULL AND to_regclass('notes') IS NOT NULL`).Scan(&migrated)
+	if err != nil {
 		db.Close()
-		return nil, fmt.Errorf("memory: connect and create tables: %w", err)
+		return nil, fmt.Errorf("memory: connect to the database: %w", err)
+	}
+	if !migrated {
+		db.Close()
+		return nil, errors.New(`memory: the database has no tables: run "trading_agent --migration"`)
 	}
 	return &PostgresMemoryRepository{db: db}, nil
 }
@@ -219,4 +202,61 @@ func (r *PostgresMemoryRepository) Import(ctx context.Context, runs []entities.A
 		}
 	}
 	return tx.Commit()
+}
+
+// SaveTrades copies trades of one account, as the broker reports them, into
+// the trades table: it adds the trades it does not hold and updates the ones
+// that are still open there. A closed trade is final and is not changed.
+func (r *PostgresMemoryRepository) SaveTrades(ctx context.Context, accountID string, trades []entities.Trade) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, t := range trades {
+		side, units := "long", t.Units
+		if units < 0 {
+			side, units = "short", -units
+		}
+		status := "open"
+		var closedAt *time.Time
+		var exitPrice, realizedPL *float64
+		if !t.CloseTime.IsZero() {
+			at := t.CloseTime.UTC()
+			status, closedAt, exitPrice, realizedPL = "closed", &at, &t.ClosePrice, &t.RealizedPL
+		}
+		// The broker may not report the orders of a closed trade; then the
+		// last known stop-loss and take-profit stay.
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO trades (account_id, broker_trade_id, agent, instrument, side, units, entry_price,
+				stop_loss, initial_stop_loss, take_profit, status, opened_at, closed_at, exit_price, realized_pl)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT (account_id, broker_trade_id) DO UPDATE SET
+				units             = EXCLUDED.units,
+				stop_loss         = CASE WHEN EXCLUDED.status = 'open' THEN EXCLUDED.stop_loss ELSE COALESCE(EXCLUDED.stop_loss, trades.stop_loss) END,
+				initial_stop_loss = COALESCE(trades.initial_stop_loss, EXCLUDED.stop_loss),
+				take_profit       = CASE WHEN EXCLUDED.status = 'open' THEN EXCLUDED.take_profit ELSE COALESCE(EXCLUDED.take_profit, trades.take_profit) END,
+				status            = EXCLUDED.status,
+				closed_at         = EXCLUDED.closed_at,
+				exit_price        = EXCLUDED.exit_price,
+				realized_pl       = EXCLUDED.realized_pl,
+				updated_at        = now()
+			WHERE trades.status = 'open'
+				AND (trades.units, trades.stop_loss, trades.take_profit, trades.status)
+					IS DISTINCT FROM (EXCLUDED.units, EXCLUDED.stop_loss, EXCLUDED.take_profit, EXCLUDED.status)`,
+			accountID, t.ID, t.Tag, t.Instrument, side, units, t.Price,
+			priceOrNull(t.StopLoss), priceOrNull(t.TakeProfit), status, t.OpenTime.UTC(), closedAt, exitPrice, realizedPL)
+		if err != nil {
+			return fmt.Errorf("save trade %s: %w", t.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// priceOrNull turns the price 0, which means "no order", into NULL.
+func priceOrNull(p float64) *float64 {
+	if p == 0 {
+		return nil
+	}
+	return &p
 }

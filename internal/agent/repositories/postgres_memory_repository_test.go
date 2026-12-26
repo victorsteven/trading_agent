@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	tradingagent "trading_agent"
 	"trading_agent/internal/entities"
+	"trading_agent/pkg/migrations"
 )
 
 // postgresForTest returns a repository on an empty database. The tests need
@@ -21,11 +23,14 @@ func postgresForTest(t *testing.T) *PostgresMemoryRepository {
 	if url == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
+	if err := migrations.Up(context.Background(), tradingagent.Migrations, url); err != nil {
+		t.Fatal(err)
+	}
 	r, err := NewPostgresMemoryRepository(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.db.Exec(`TRUNCATE runs, notes RESTART IDENTITY`); err != nil {
+	if _, err := r.db.Exec(`TRUNCATE runs, notes, trades RESTART IDENTITY`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.Close() })
@@ -165,5 +170,78 @@ func TestPostgresImportFromSQLite(t *testing.T) {
 	}
 	if latest, _ := r.RecentRuns(ctx, "claude", 1); len(latest) != 1 || latest[0].ID != 4 {
 		t.Errorf("the next run id = %+v; want 4", latest)
+	}
+}
+
+func TestPostgresSaveTradesFollowsTheBroker(t *testing.T) {
+	ctx := context.Background()
+	r := postgresForTest(t)
+	opened := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
+	type row struct {
+		agent, side, status     string
+		units, entry            float64
+		stop, firstStop, target *float64
+		exit, result            *float64
+		closedAt                *time.Time
+	}
+	read := func(id string) row {
+		t.Helper()
+		var got row
+		err := r.db.QueryRow(`SELECT agent, side, status, units, entry_price, stop_loss, initial_stop_loss, take_profit, exit_price, realized_pl, closed_at
+			FROM trades WHERE account_id = '001' AND broker_trade_id = $1`, id).
+			Scan(&got.agent, &got.side, &got.status, &got.units, &got.entry, &got.stop, &got.firstStop, &got.target, &got.exit, &got.result, &got.closedAt)
+		if err != nil {
+			t.Fatalf("trade %s: %v", id, err)
+		}
+		return got
+	}
+	is := func(p *float64, want float64) bool { return p != nil && *p == want }
+
+	// A short trade opens with a stop-loss and no take-profit.
+	trade := entities.Trade{ID: "7", Instrument: "EUR_USD", Units: -1000, Price: 1.17, StopLoss: 1.18, OpenTime: opened, Tag: "claude"}
+	if err := r.SaveTrades(ctx, "001", []entities.Trade{trade}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("7"); got.agent != "claude" || got.side != "short" || got.status != "open" || got.units != 1000 || got.entry != 1.17 ||
+		!is(got.stop, 1.18) || !is(got.firstStop, 1.18) || got.target != nil || got.exit != nil || got.result != nil || got.closedAt != nil {
+		t.Fatalf("new open trade = %+v", got)
+	}
+
+	// The stop-loss moves: the current one follows, the first one stays.
+	trade.StopLoss = 1.175
+	if err := r.SaveTrades(ctx, "001", []entities.Trade{trade}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("7"); !is(got.stop, 1.175) || !is(got.firstStop, 1.18) || got.status != "open" {
+		t.Fatalf("after the stop moved = %+v", got)
+	}
+
+	// The broker closes it and no longer reports its orders: the last
+	// stop-loss stays and the result is filled in.
+	closed := trade
+	closed.StopLoss, closed.ClosePrice, closed.RealizedPL, closed.CloseTime = 0, 1.175, -5.5, opened.Add(3*time.Hour)
+	if err := r.SaveTrades(ctx, "001", []entities.Trade{closed}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("7"); got.status != "closed" || !is(got.stop, 1.175) || !is(got.exit, 1.175) || !is(got.result, -5.5) ||
+		got.closedAt == nil || !got.closedAt.Equal(opened.Add(3*time.Hour)) {
+		t.Fatalf("after the close = %+v", got)
+	}
+
+	// A closed trade is final, and saving again adds no second row. The same
+	// trade ID on another account is another trade.
+	closed.RealizedPL = 99
+	if err := r.SaveTrades(ctx, "001", []entities.Trade{closed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveTrades(ctx, "002", []entities.Trade{trade}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("7"); !is(got.result, -5.5) {
+		t.Errorf("a closed trade changed: %+v", got)
+	}
+	var rows int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM trades`).Scan(&rows); err != nil || rows != 2 {
+		t.Errorf("trades holds %d rows, err = %v; want 2, one per account", rows, err)
 	}
 }

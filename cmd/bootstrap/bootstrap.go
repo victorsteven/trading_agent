@@ -142,6 +142,10 @@ func (d Deps) Agents(memory Memory, dryRun bool, log *slog.Logger) ([]*agentserv
 		if memory != nil {
 			deps.Memory = memory
 		}
+		// Only the PostgreSQL memory has a trades table.
+		if trades, ok := memory.(agentservices.TradeRepository); ok {
+			deps.Trades = trades
+		}
 		out = append(out, agentservices.NewAgentService(deps))
 	}
 	return out, nil

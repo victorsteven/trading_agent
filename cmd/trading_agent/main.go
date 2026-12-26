@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	tradingagent "trading_agent"
 	"trading_agent/clients/oanda"
 	"trading_agent/cmd/bootstrap"
 	agentservices "trading_agent/internal/agent/services"
@@ -23,6 +24,7 @@ import (
 	tradingservices "trading_agent/internal/trading/services"
 	"trading_agent/internal/trading/strategies"
 	"trading_agent/pkg/config"
+	"trading_agent/pkg/migrations"
 )
 
 const usage = `Usage: trading_agent <command> [flags]
@@ -35,6 +37,10 @@ Commands:
   agent      Run one decision cycle of the AI agents (see AGENTS)
   report     Email the daily summary of the agent's work
   import-memory  Copy the SQLite memory (MEMORY_DB) into PostgreSQL (DATABASE_URL), once
+
+Database migrations (PostgreSQL, DATABASE_URL):
+  --migration                     Apply the migrations that are not applied yet
+  --rollback-migration [version]  Roll back the latest migration, or every one newer than version
 
 Settings come from the environment or a .env file. See .env.example.
 Run "trading_agent <command> -h" for the flags of a command.`
@@ -49,6 +55,8 @@ func main() {
 
 	var err error
 	switch os.Args[1] {
+	case migrations.UpCommand, migrations.DownCommand:
+		err = migrationCmd(ctx, os.Args[1:])
 	case "account":
 		err = accountCmd(ctx)
 	case "backtest":
@@ -127,6 +135,16 @@ func agentCmd(ctx context.Context, args []string) error {
 	out, _ := json.MarshalIndent(reports, "", "  ")
 	fmt.Println(string(out))
 	return err
+}
+
+// migrationCmd applies or rolls back the migrations of the PostgreSQL
+// database. The SQL files are built into the program.
+func migrationCmd(ctx context.Context, args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	return migrations.Process(ctx, tradingagent.Migrations, cfg.DatabaseURL, args)
 }
 
 // importMemoryCmd moves an existing SQLite memory into an empty PostgreSQL

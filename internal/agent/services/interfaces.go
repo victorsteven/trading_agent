@@ -46,3 +46,11 @@ type MemoryRepository interface {
 	Notes(ctx context.Context, agent string) ([]entities.Note, error)
 	DeleteNote(ctx context.Context, agent string, id int64) (bool, error)
 }
+
+// TradeRepository keeps a copy of the account's trades, to read with SQL.
+// The broker stays the source of truth: the agent never reads this copy.
+type TradeRepository interface {
+	// SaveTrades adds the trades it does not hold and updates the ones that
+	// were still open.
+	SaveTrades(ctx context.Context, accountID string, trades []entities.Trade) error
+}
