@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 
@@ -74,41 +73,6 @@ func (d Deps) Memory(ctx context.Context) (Memory, error) {
 		return agentrepositories.NewMemoryRepository(d.Config.MemoryDB)
 	}
 	return nil, nil
-}
-
-// ImportMemory copies the runs and notes of the SQLite file at MEMORY_DB into
-// the PostgreSQL database at DATABASE_URL, which must be empty. It returns
-// how many runs and notes it copied.
-func (d Deps) ImportMemory(ctx context.Context) (runs, notes int, err error) {
-	if d.Config.DatabaseURL == "" || d.Config.MemoryDB == "" {
-		return 0, 0, errors.New("set both MEMORY_DB (the SQLite file to copy from) and DATABASE_URL (the PostgreSQL database to copy to)")
-	}
-	source, err := agentrepositories.NewMemoryRepository(d.Config.MemoryDB)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer source.Close()
-	target, err := agentrepositories.NewPostgresMemoryRepository(ctx, d.Config.DatabaseURL)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer target.Close()
-	empty, err := target.Empty(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	if !empty {
-		return 0, 0, errors.New("the PostgreSQL database already holds runs or notes; nothing was copied")
-	}
-	allRuns, err := source.RunsBetween(ctx, time.Time{}, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		return 0, 0, err
-	}
-	allNotes, err := source.AllNotes(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	return len(allRuns), len(allNotes), target.Import(ctx, allRuns, allNotes)
 }
 
 // model returns the adapter of one named agent.

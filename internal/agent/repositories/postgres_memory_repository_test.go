@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,63 +112,6 @@ func TestPostgresNoteLimits(t *testing.T) {
 	}
 	if _, err := r.AddNote(ctx, "openai", time.Now(), "t", "mine"); err != nil {
 		t.Errorf("the limit is per agent, got %v", err)
-	}
-}
-
-func TestPostgresImportFromSQLite(t *testing.T) {
-	ctx := context.Background()
-	r := postgresForTest(t)
-	source, err := NewMemoryRepository(filepath.Join(t.TempDir(), "old.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
-	at := time.Date(2026, 3, 4, 12, 0, 0, 0, time.UTC)
-	for i, agent := range []string{"claude", "openai", "claude"} {
-		if err := source.SaveRun(ctx, entities.AgentRun{Agent: agent, Time: at.Add(time.Duration(i) * time.Hour), Model: "m", DryRun: i == 0, NAV: 100,
-			Summary: "run " + agent, StopReason: "end_turn", Actions: json.RawMessage(`[{"tool":"close_trade"}]`), InputTokens: 7, OutputTokens: 3}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	noteID, _ := source.AddNote(ctx, "claude", at, "topic", "an old note")
-
-	runs, _ := source.RunsBetween(ctx, time.Time{}, at.AddDate(100, 0, 0))
-	notes, _ := source.AllNotes(ctx)
-	if len(runs) != 3 || len(notes) != 1 {
-		t.Fatalf("source has %d runs, %d notes", len(runs), len(notes))
-	}
-	if empty, _ := r.Empty(ctx); !empty {
-		t.Fatal("the target must start empty")
-	}
-	if err := r.Import(ctx, runs, notes); err != nil {
-		t.Fatal(err)
-	}
-	if empty, _ := r.Empty(ctx); empty {
-		t.Error("the target is still empty after the import")
-	}
-
-	got, _ := r.RunsBetween(ctx, time.Time{}, at.AddDate(100, 0, 0))
-	if len(got) != 3 {
-		t.Fatalf("copied %d runs; want 3", len(got))
-	}
-	for i := range got {
-		w, g := runs[i], got[i]
-		if g.ID != w.ID || g.Agent != w.Agent || !g.Time.Equal(w.Time) || g.DryRun != w.DryRun || g.NAV != w.NAV || g.Summary != w.Summary || g.InputTokens != w.InputTokens || len(g.ParsedActions()) != 1 {
-			t.Errorf("run %d: got %+v, want %+v", i, g, w)
-		}
-	}
-	if n, _ := r.Notes(ctx, "claude"); len(n) != 1 || n[0].ID != noteID || n[0].Text != "an old note" {
-		t.Errorf("notes = %+v", n)
-	}
-	// New records continue after the copied IDs.
-	if err := r.SaveRun(ctx, entities.AgentRun{Agent: "claude", Time: at, StopReason: "end_turn"}); err != nil {
-		t.Fatalf("a run after the import: %v", err)
-	}
-	if id, err := r.AddNote(ctx, "claude", at, "t", "a new note"); err != nil || id <= noteID {
-		t.Errorf("a note after the import: id=%d err=%v; want an id above %d", id, err, noteID)
-	}
-	if latest, _ := r.RecentRuns(ctx, "claude", 1); len(latest) != 1 || latest[0].ID != 4 {
-		t.Errorf("the next run id = %+v; want 4", latest)
 	}
 }
 

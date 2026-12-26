@@ -36,7 +36,6 @@ Commands:
   run        Trade automatically by the fixed rules of STRATEGY
   agent      Run one decision cycle of the AI agents (see AGENTS)
   report     Email the daily summary of the agent's work
-  import-memory  Copy the SQLite memory (MEMORY_DB) into PostgreSQL (DATABASE_URL), once
 
 Database migrations (PostgreSQL, DATABASE_URL):
   --migration                     Apply the migrations that are not applied yet
@@ -69,8 +68,6 @@ func main() {
 		err = agentCmd(ctx, os.Args[2:])
 	case "report":
 		err = reportCmd(ctx, os.Args[2:])
-	case "import-memory":
-		err = importMemoryCmd(ctx)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -145,21 +142,6 @@ func migrationCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	return migrations.Process(ctx, tradingagent.Migrations, cfg.DatabaseURL, args)
-}
-
-// importMemoryCmd moves an existing SQLite memory into an empty PostgreSQL
-// database.
-func importMemoryCmd(ctx context.Context) error {
-	deps, err := bootstrap.Connect(ctx)
-	if err != nil {
-		return err
-	}
-	runs, notes, err := deps.ImportMemory(ctx)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("copied %d runs and %d notes into PostgreSQL\n", runs, notes)
-	return nil
 }
 
 // reportCmd builds the daily summary and emails it.

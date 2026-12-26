@@ -106,7 +106,7 @@ With `MEMORY_DB` set to a file path, the agent has a long-term memory in a SQLit
 
 Without `MEMORY_DB` or `DATABASE_URL`, the open and recently closed trades at OANDA are the agent's only state.
 
-The memory can live in PostgreSQL instead of a file: set `DATABASE_URL`, and `MEMORY_DB` is no longer used. Create the tables with `trading_agent --migration` before the first run. To move an existing SQLite memory over, set both settings and run `trading_agent import-memory` once; it copies every run and note into the empty PostgreSQL database and keeps their numbers.
+The memory can live in PostgreSQL instead of a file: set `DATABASE_URL`, and `MEMORY_DB` is no longer used. Create the tables with `trading_agent --migration` before the first run.
 
 #### Database migrations
 

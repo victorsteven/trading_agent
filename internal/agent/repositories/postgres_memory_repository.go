@@ -162,48 +162,6 @@ func (r *PostgresMemoryRepository) DeleteNote(ctx context.Context, agent string,
 	return n > 0, err
 }
 
-// Empty reports whether the database holds no runs and no notes.
-func (r *PostgresMemoryRepository) Empty(ctx context.Context) (bool, error) {
-	var n int
-	err := r.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM runs) + (SELECT COUNT(*) FROM notes)`).Scan(&n)
-	return n == 0, err
-}
-
-// Import copies runs and notes from another store, keeping their IDs. It is
-// meant for moving an existing memory into an empty database, and does it in
-// one transaction: either everything is copied or nothing.
-func (r *PostgresMemoryRepository) Import(ctx context.Context, runs []entities.AgentRun, notes []entities.Note) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, run := range runs {
-		if len(run.Actions) == 0 {
-			run.Actions = json.RawMessage("[]")
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO runs (id, agent, time, model, dry_run, nav, summary, stop_reason, actions, input_tokens, output_tokens)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)`,
-			run.ID, run.Agent, run.Time.UTC(), run.Model, run.DryRun, run.NAV, run.Summary, run.StopReason, string(run.Actions), run.InputTokens, run.OutputTokens); err != nil {
-			return fmt.Errorf("copy run %d: %w", run.ID, err)
-		}
-	}
-	for _, n := range notes {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO notes (id, agent, time, topic, text) VALUES ($1, $2, $3, $4, $5)`,
-			n.ID, n.Agent, n.Time.UTC(), n.Topic, n.Text); err != nil {
-			return fmt.Errorf("copy note %d: %w", n.ID, err)
-		}
-	}
-	// New rows must get IDs after the copied ones.
-	for _, table := range []string{"runs", "notes"} {
-		if _, err := tx.ExecContext(ctx, `SELECT setval(pg_get_serial_sequence('`+table+`', 'id'), COALESCE((SELECT MAX(id) FROM `+table+`), 0) + 1, false)`); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 // SaveTrades copies trades of one account, as the broker reports them, into
 // the trades table: it adds the trades it does not hold and updates the ones
 // that are still open there. A closed trade is final and is not changed.
